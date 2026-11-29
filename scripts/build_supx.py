@@ -74,7 +74,9 @@ def build_frontend(frontend: Path) -> None:
     npm = shutil.which("npm")
     if not npm:
         fail("npm not found; install Node.js or pass --skip-npm to reuse frontend/dist")
-    for args in (["ci", "--no-audit", "--no-fund"], ["run", "build"]):
+    # The published @apache-superset/core still declares react@17 as a peer;
+    # the host provides React at runtime, so the peer check is skipped.
+    for args in (["ci", "--legacy-peer-deps", "--no-audit", "--no-fund"], ["run", "build"]):
         print(f"  npm {' '.join(args)}")
         subprocess.run([npm, *args], cwd=frontend, check=True)
 
