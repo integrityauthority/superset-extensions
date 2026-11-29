@@ -49,4 +49,10 @@ jobs:
         run: |
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" out/* --clobber
+          # A release published with a tested .supx keeps it: the build here
+          # then only proves the tag builds. Otherwise attach this build.
+          if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -q '\.supx$'; then
+            echo "Release already carries a .supx; leaving it in place"
+          else
+            gh release upload "$GITHUB_REF_NAME" out/*
+          fi
