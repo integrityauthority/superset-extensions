@@ -30,6 +30,7 @@ Prerequisites, on a test instance only:
 Usage, inside the Superset app container:
 
     EVAL_DB=1 EVAL_OUT=/tmp/eval.json python run_eval.py [case ...]
+    EVAL_PROVIDER=azure_openai EVAL_MODEL=<deployment> python run_eval.py
 
 Each case is judged on the final answer text and on which tools ran. LLM
 output varies between runs, so a single failure is a signal to look, and the
@@ -51,6 +52,10 @@ from superset.app import create_app
 USER = os.environ.get("EVAL_USER", "admin")
 DB_ID = int(os.environ.get("EVAL_DB", "1"))
 OUT = os.environ.get("EVAL_OUT", "/tmp/eval.json")
+# Optional: evaluate another configured provider/model than the default,
+# e.g. EVAL_PROVIDER=vllm EVAL_MODEL=google/gemma-4-31B-it
+PROVIDER = os.environ.get("EVAL_PROVIDER") or None
+MODEL = os.environ.get("EVAL_MODEL") or None
 
 
 def _number(text: str, value: float) -> bool:
@@ -172,9 +177,10 @@ def main() -> int:
         from ai_assistant.config import get_ai_config
 
         config = get_ai_config()
-        provider = config["provider"]
+        provider = PROVIDER or config["provider"]
+        default_model = config.get(provider, {}).get("model") or config.get(provider, {}).get("deployment_name")
         report["version"] = __version__
-        report["model"] = f"{provider}/{config.get(provider, {}).get('deployment_name') or config.get(provider, {}).get('model')}"
+        report["model"] = f"{provider}/{MODEL or default_model}"
 
         passed = 0
         for case in CASES:
@@ -188,6 +194,8 @@ def main() -> int:
                     messages=[{"role": "user", "content": question}],
                     database_id=DB_ID,
                     schema_name=case.schema,
+                    provider_override=PROVIDER,
+                    model_override=MODEL,
                 )
             except Exception as ex:  # noqa: BLE001
                 result = {"response": f"EXCEPTION {type(ex).__name__}: {ex}", "steps": []}

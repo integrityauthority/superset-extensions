@@ -50,6 +50,15 @@ from ai_assistant.tools import (
 logger = logging.getLogger(__name__)
 
 
+# "I'll run...", "Let me check...", "Now I will...", "Next, ..." at the start of
+# a reply that carries no tool call.
+_ANNOUNCES_ACTION = re.compile(
+    r"^\W*(?:I'll|I will|I am going to|I'm going to|Let me|Let's|Now I|Next,|"
+    r"First,? I|Mindjárt|Most (?:lefuttatom|ellenőrzöm|megnézem|lekérdezem))\b",
+    re.IGNORECASE,
+)
+
+
 def _detect_db_engine_type(database_id: int) -> str | None:
     """Detect the SQL dialect/engine type from the Superset Database model."""
     try:
@@ -784,6 +793,7 @@ def _run_step_tools(
 
     # Limit per-step rounds — keep steps focused and efficient
     step_max_rounds = min(max_rounds, 8)
+    nudges = 0
 
     for round_num in range(step_max_rounds):
         logger.info(
@@ -918,12 +928,34 @@ def _run_step_tools(
 
             # Update step context after each tool round
             step.result_summary = last_result_summary
-            step.context_snippet = last_context_snippet
+            # A round of progress updates only must not erase the data an
+            # earlier round of this step produced.
+            if last_context_snippet:
+                step.context_snippet = last_context_snippet
 
             continue
 
-        # No tool calls — step is done, LLM returned a text summary
-        final_content = assistant_message.get("content", "")
+        # No tool calls. Some models (open-weight ones especially) announce the
+        # next action ("I'll run the query...") and stop. Hold them to it a
+        # couple of times before taking the text as the step's result.
+        final_content = assistant_message.get("content", "") or ""
+        if (
+            _ANNOUNCES_ACTION.search(final_content[:300])
+            and nudges < 2
+            and round_num + 1 < step_max_rounds
+        ):
+            nudges += 1
+            llm_messages.append({"role": "assistant", "content": final_content})
+            llm_messages.append({
+                "role": "user",
+                "content": (
+                    "Do it now: call the tool. Do not describe what you are going "
+                    "to do; if the step is already complete, reply with its result."
+                ),
+            })
+            continue
+
+        # Step is done, LLM returned a text summary
         step.result_summary = final_content[:300] if final_content else step.result_summary
         yield {
             "event": "_step_done",

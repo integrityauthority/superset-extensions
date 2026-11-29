@@ -22,5 +22,6 @@
   "update_dashboard_remove": "new in 0.9",
   "get_dashboard_after_remove": "new in 0.9",
   "get_foreign_chart": "the chart's description depends on which earlier run edited it",
-  "set_editor_sql": "1.0 returns the first rows as a preview, so the agent sees the result of its final query"
+  "set_editor_sql": "1.0 returns the first rows as a preview, so the agent sees the result of its final query",
+  "list_schemas": "the vambery_eval schema (agent evaluation data) was added to the test database after the 0.7 baseline"
 }

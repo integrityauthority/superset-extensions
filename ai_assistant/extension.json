@@ -2,7 +2,7 @@
   "publisher": "integrityauthority",
   "name": "vambery-ai-assistant",
   "displayName": "Vambery AI Agent",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "Apache-2.0",
   "permissions": [
     "can_read"

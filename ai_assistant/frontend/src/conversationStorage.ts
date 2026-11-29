@@ -26,7 +26,7 @@
  *
  * Storage keys:
  *   persistent (user-scoped):
- *     "conversations.v2" -> { [tabId]: StoredConversation }  (not encrypted; see ENCRYPT_AT_REST)
+ *     "conversations.v2" -> { [tabId]: StoredConversation }  (encrypted where the host can; see encryptionWorks)
  *     "customPrompts"   -> CustomPrompt[]
  *   persistent (shared):
  *     "sharedPlaybooks" -> SharedPlaybook[]
@@ -149,14 +149,33 @@ function getStorage(): extensions.ExtensionStorage | null {
 // -------------------------------------------------------------------------
 
 /**
- * Encryption at rest is OFF until Superset fixes encrypted extension storage:
- * in 7.0.0rc2 a value written with `encrypt: true` can never be read back
- * (sqlalchemy_utils' EncryptedType does not support LargeBinary, so every
- * read fails with "string argument without an encoding", whichever engine).
- * Conversations stay in the Superset metadata database, scoped to the user.
- * Re-enable once the upstream fix ships; existing plain rows stay readable.
+ * Conversations are encrypted at rest when the host can read encrypted values
+ * back. Superset 7.0.0rc1/rc2 cannot: there every encrypted read fails
+ * (apache/superset#45787, fixed in #45788, shipped in 7.0.0rc3). Rather than
+ * guess from version numbers, write and read a probe once per page load.
+ * Plain rows written earlier stay readable; each save re-encrypts the map.
  */
-const ENCRYPT_AT_REST = false;
+const ENCRYPTION_PROBE_KEY = "encryption-probe";
+let _encryptionWorks: Promise<boolean> | null = null;
+
+function encryptionWorks(storage: extensions.ExtensionStorage): Promise<boolean> {
+  if (_encryptionWorks === null) {
+    _encryptionWorks = (async () => {
+      try {
+        const token = `ok-${Date.now()}`;
+        await storage.persistent.set<string>(ENCRYPTION_PROBE_KEY, token, { encrypt: true });
+        const back = await storage.persistent.get<string>(ENCRYPTION_PROBE_KEY);
+        if (back !== token) {
+          console.log("[Vambery] Host cannot read encrypted storage; saving unencrypted");
+        }
+        return back === token;
+      } catch {
+        return false;
+      }
+    })();
+  }
+  return _encryptionWorks;
+}
 
 // v2: the earlier key may hold an encrypted value that can never be read.
 const CONVERSATIONS_KEY = "conversations.v2";
@@ -192,7 +211,7 @@ async function saveAllConversations(map: ConversationsMap): Promise<void> {
     await storage.persistent.set<ConversationsMap>(
       CONVERSATIONS_KEY,
       map,
-      { encrypt: ENCRYPT_AT_REST }
+      { encrypt: await encryptionWorks(storage) }
     );
   } catch (err) {
     console.warn("[Vambery] Failed to save conversations:", err);

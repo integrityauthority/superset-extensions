@@ -7,7 +7,7 @@ MCP server.
 
 | Superset | Vambery | Surface | Conversation storage |
 |----------|---------|---------|----------------------|
-| **7.0+** | 0.8 and newer | Official chat surface (`core.chat`): floating bubble or docked panel on every page, plus buttons in the SQL Lab editor | Extensions Storage API, per user (not encrypted yet — see below) |
+| **7.0+** | 0.8 and newer | Official chat surface (`core.chat`): floating bubble or docked panel on every page, plus buttons in the SQL Lab editor | Extensions Storage API, per user (encrypted on 7.0.0rc3+ — see below) |
 | 6.1 / 6.2 | [0.7.x](https://github.com/integrityauthority/superset-extensions/releases/tag/v0.7.0) only | SQL Lab sidebar (6.1), chat surface (6.2) | in memory |
 
 > **0.7.x is the last line that supports Superset 6.x.** It gets no new features.
@@ -67,10 +67,11 @@ Read-only unless the call sets `allow_changes`. See [docs/mcp.md](docs/mcp.md).
 - **Settings:** the model to start with, favourite models, answer language, deleting
   your saved conversations.
 
-Conversations are stored **unencrypted** for now: Superset 7.0.0rc2 cannot read back
-values written with `encrypt: true`. The fix is submitted upstream
-([apache/superset#45788](https://github.com/apache/superset/pull/45788));
-`ENCRYPT_AT_REST` in `conversationStorage.ts` goes back on once it is released.
+Conversations are **encrypted at rest** where the host can read encrypted storage
+back: Superset 7.0.0rc3 and newer
+([apache/superset#45788](https://github.com/apache/superset/pull/45788)). On 7.0.0rc1
+and rc2 they are stored unencrypted. Vambery checks this itself with a probe write when
+the panel loads, so no setting is needed.
 
 ## LLM Providers
 
@@ -81,6 +82,7 @@ calling. Multiple providers are supported — configure one or more.
 |----------|------------|------------------|-------|
 | **Azure OpenAI** | `azure_openai` | Yes | Default. GPT-4o, GPT-5, etc. |
 | **OpenAI** | `openai` | Yes | Standard OpenAI. Also works for OpenRouter via `base_url`. |
+| **vLLM** | `vllm` | Optional | Any OpenAI-compatible server: vLLM, SGLang, llama-swap in front of them. Models are discovered from `/v1/models`. The server must have tool calling on (vLLM: `--enable-auto-tool-choice --tool-call-parser <parser>`). |
 | **Ollama** | `ollama` | No | Self-hosted / local AI. Use models with tool-calling support (llama3.1, qwen2.5, mistral, etc.) |
 
 ### Model requirements
@@ -98,6 +100,9 @@ The model must support **function calling / tool use**. Compatible models:
 The extension discovers models from ALL configured providers at once, every time
 the panel loads:
 
+- **vLLM** (or any OpenAI-compatible server) models come from `/v1/models`; OCR,
+  embedding and reranker models are left out. Set `VLLM_MODELS` (comma-separated) to
+  offer a fixed list instead.
 - **Ollama** models come from `/api/tags`.
 - **Azure OpenAI** deployments come from the resource itself (cached for ten
   minutes). Embedding, speech and image deployments are left out. Set
@@ -157,7 +162,7 @@ When `AI_ASSISTANT` is not set in `superset_config.py`, the extension reads
 from environment variables. Set these in `docker/.env-local`:
 
 ```bash
-# Provider: azure_openai | openai | ollama
+# Provider: azure_openai | openai | vllm | ollama
 AI_PROVIDER=azure_openai
 
 # Azure OpenAI
@@ -165,6 +170,11 @@ AZURE_OPENAI_API_KEY=your-api-key
 AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com/
 AZURE_OPENAI_DEPLOYMENT=gpt-4o
 AZURE_OPENAI_API_VERSION=2025-03-01-preview
+
+# OR: vLLM / any OpenAI-compatible server
+# AI_PROVIDER=vllm
+# VLLM_BASE_URL=http://your-vllm-host:8000/v1
+# VLLM_MODEL=Qwen/Qwen3.8-27B-FP8
 
 # OR: Ollama
 # AI_PROVIDER=ollama
@@ -183,6 +193,10 @@ AZURE_OPENAI_API_VERSION=2025-03-01-preview
 | `AZURE_OPENAI_API_VERSION` | `azure_openai.api_version` | `2025-03-01-preview` |
 | `AZURE_OPENAI_DEPLOYMENTS` | `azure_openai.deployments` | — (discover from the resource) |
 | `AZURE_OPENAI_REASONING_EFFORT` | `azure_openai.reasoning_effort` | — (adapt per model) |
+| `VLLM_BASE_URL` | `vllm.base_url` | — (e.g. `http://your-vllm-host:8000/v1`) |
+| `VLLM_MODEL` | `vllm.model` | — (first served model) |
+| `VLLM_API_KEY` | `vllm.api_key` | — (only if the server requires one) |
+| `VLLM_MODELS` | `vllm.models` | — (discover from `/v1/models`) |
 | `OLLAMA_BASE_URL` | `ollama.base_url` | — |
 | `OLLAMA_MODEL` | `ollama.model` | — |
 | `AI_SYSTEM_PROMPT_OVERRIDE` | `system_prompt_override` | `""` (uses built-in prompt) |
@@ -377,7 +391,7 @@ Create or edit `docker/.env-local`:
 ```bash
 # === AI Assistant Configuration ===
 
-# Provider: azure_openai | openai | ollama
+# Provider: azure_openai | openai | vllm | ollama
 AI_PROVIDER=azure_openai
 
 # --- Azure OpenAI ---

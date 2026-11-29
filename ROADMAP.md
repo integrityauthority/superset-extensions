@@ -17,8 +17,18 @@ or **Blocked** (waiting on something external).
 
 ### Superset version targets — **Decided: 7.0+ only from 0.8**
 
-Last checked **2026-10-27**. 6.1.0 is the only final release; 7.0 has two release
-candidates (`7.0.0rc1`, `7.0.0rc2`); 6.2 is still an untagged branch.
+Last checked **2026-11-29**. 6.1.0 is still the only final release. 7.0 has three
+release candidates; `7.0.0rc3` (2026-11-19) contains our storage encryption fix and a
+batch of security fixes. 6.2 is still an untagged branch.
+
+rc3 changes that touch extensions:
+- extension storage writes now need a CSRF token (the browser sends one);
+- saving a dashboard layout refuses charts the user cannot read — `update_dashboard`
+  already checks this;
+- dataset editorship no longer grants data access — our SQL path uses SQL Lab's own
+  check, so it is unaffected.
+
+Recommended: move both instances from rc2 to rc3.
 
 **Decision (2026-10-27): extensions in this repo target Superset 7.0 and newer.**
 - **Vambery 0.7.x is the last line that runs on 6.x.** It stays available as a release
@@ -60,12 +70,13 @@ Open:
 
 Only contribute what is generally useful, via SIP + PR with tests.
 
-- [ ] **Encrypted extension storage** *(submitted)*. Values written with
-      `encrypt: true` could never be read back. Issue
-      [#45787](https://github.com/apache/superset/issues/45787), fix and real-cipher tests in
-      [#45788](https://github.com/apache/superset/pull/45788). Once it is merged and released,
-      Vambery turns `ENCRYPT_AT_REST` back on. Follow-up named in the issue:
-      `re-encrypt-secrets` cannot handle user-scoped rows.
+- [x] **Encrypted extension storage.** Values written with `encrypt: true` could never
+      be read back. Issue [#45787](https://github.com/apache/superset/issues/45787), fix and
+      real-cipher tests in [#45788](https://github.com/apache/superset/pull/45788). Merged on
+      2026-10-29 and shipped in 7.0.0rc3. Vambery 1.1.0 encrypts wherever the host can.
+- [ ] Follow-up named in the issue: `re-encrypt-secrets` cannot handle user-scoped rows.
+- [ ] `find_one_or_none(id=…)` on `superset_core` DAOs misses rows for non-admins when
+      the base filter joins; worth an upstream issue.
 
 - [ ] **Client Actions / agentic UI manipulation** *(primary candidate)*. SIP-214
       explicitly deferred this. We have a working reference (`set_editor_sql`,
@@ -83,8 +94,8 @@ Only contribute what is generally useful, via SIP + PR with tests.
 
 ## ai_assistant — Vambery AI Agent
 
-Current version **1.0.0**, published as a prerelease until the browser check below (Superset 7.0+). **0.7.0** is the last release for
-Superset 6.x. Design detail:
+Current version **1.1.0** (Superset 7.0+); 1.0.0 was never published. **0.7.0** is the
+last release for Superset 6.x. Design detail:
 [core.chat + Storage API migration plan](ai_assistant/docs/core-chat-migration.md),
 [MCP](ai_assistant/docs/mcp.md).
 
@@ -238,9 +249,25 @@ could not change another user's chart; 0.7 allowed both.
 - [ ] Recommended regardless: a read-only database account for Superset's connections.
       This is the one control that no code bug can bypass.
 
-### Storage API — **Done in 0.7.0**, encryption **Blocked**
+### Own AI server (vLLM) — **Done in 1.1.0** (2026-11-29)
 
-- [ ] Re-enable `ENCRYPT_AT_REST` once a Superset release contains
-      [#45788](https://github.com/apache/superset/pull/45788). Values written by the
-      broken builds will still read back.
+- New provider `vllm` for any OpenAI-compatible server (vLLM, SGLang, llama-swap).
+  Models are discovered from `/v1/models`, skipping OCR, embedding and reranker models.
+  The health check confirms the configured model is served.
+- Reasoning models (Qwen3) overthink the long system prompt. Asked for a plan, a check
+  or the final summary, they replied "I'll verify first…" and took ten times longer.
+  Thinking is therefore off for calls without tools, and for tool steps unless
+  `VLLM_THINKING=on`.
+- Steps that only announce an action ("I'll run the query…") without calling a tool
+  are held to it twice before the text counts as the result. A round of progress
+  updates no longer erases the data an earlier round of the step produced.
+- Agent evaluation on `Qwen/Qwen3.8-27B-FP8` through vLLM: 10/10 over two runs. Before
+  these fixes it was 1/5.
+
+### Storage API — **Done in 0.7.0**, encryption **Done in 1.1.0**
+
+- [x] Encryption at rest follows the host. Superset 7.0.0rc3 contains
+      [#45788](https://github.com/apache/superset/pull/45788). Vambery writes and reads a
+      probe once per page load and encrypts conversations where that works; on rc1/rc2
+      it keeps saving them unencrypted. Plain rows written earlier stay readable.
 - [ ] `persistent.shared` for playbooks.

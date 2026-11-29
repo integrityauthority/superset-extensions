@@ -21,16 +21,22 @@ Vambery AI Agent Configuration.
 Reads Vambery AI Agent configuration from Superset's config (superset_config.py).
 Configuration is stored under the AI_ASSISTANT key.
 
-Supported providers: azure_openai, openai, ollama
+Supported providers: azure_openai, openai, vllm, ollama
 
 Example superset_config.py entry:
     AI_ASSISTANT = {
-        "provider": "azure_openai",  # or "openai" or "ollama"
+        "provider": "azure_openai",  # or "openai", "vllm" or "ollama"
         "azure_openai": {
             "api_key": "your-api-key",
             "api_version": "2025-03-01-preview",
             "azure_endpoint": "https://your-resource.openai.azure.com/",
             "deployment_name": "gpt-52",
+        },
+        # Any OpenAI-compatible server: vLLM, SGLang, llama-swap in front of them
+        "vllm": {
+            "base_url": "http://your-vllm-host:8000/v1",
+            "model": "Qwen/Qwen3.8-27B-FP8",
+            "api_key": "",  # only if the server requires one
         },
         "ollama": {
             "base_url": "http://localhost:11434",
@@ -85,6 +91,18 @@ AZURE_ENV_MAPPING: dict[str, str] = {
     "deployments": "AZURE_OPENAI_DEPLOYMENTS",
 }
 
+VLLM_ENV_MAPPING: dict[str, str] = {
+    "base_url": "VLLM_BASE_URL",
+    "model": "VLLM_MODEL",
+    "api_key": "VLLM_API_KEY",
+    # Optional comma-separated allow-list for the model picker. Unset, the
+    # server's /v1/models are offered (OCR and embedding models left out).
+    "models": "VLLM_MODELS",
+    # "on" lets reasoning models think during tool-calling steps; planning,
+    # checking and the summary always run without thinking. Default "off".
+    "thinking": "VLLM_THINKING",
+}
+
 OLLAMA_ENV_MAPPING: dict[str, str] = {
     "base_url": "OLLAMA_BASE_URL",
     "model": "OLLAMA_MODEL",
@@ -98,6 +116,11 @@ DEFAULTS: dict[str, Any] = {
         "api_version": "2025-03-01-preview",
         "azure_endpoint": "",
         "deployment_name": "gpt-52",
+    },
+    "vllm": {
+        "base_url": "",
+        "model": "",
+        "api_key": "",
     },
     "ollama": {
         "base_url": "http://localhost:11434",
@@ -148,6 +171,10 @@ def _read_env_config() -> dict[str, Any]:
     azure = _read_provider_env(AZURE_ENV_MAPPING)
     if azure:
         env_config["azure_openai"] = azure
+
+    vllm = _read_provider_env(VLLM_ENV_MAPPING)
+    if vllm:
+        env_config["vllm"] = vllm
 
     ollama = _read_provider_env(OLLAMA_ENV_MAPPING)
     if ollama:

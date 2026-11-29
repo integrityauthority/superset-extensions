@@ -19,12 +19,14 @@
 LLM Provider Abstraction.
 
 Supports multiple LLM providers with a unified interface.
-Providers: Azure OpenAI, OpenAI (+ OpenRouter), Ollama.
+Providers: Azure OpenAI, OpenAI (+ OpenRouter), vLLM (any OpenAI-compatible
+server), Ollama.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 import requests
@@ -75,6 +77,44 @@ def list_ollama_models(base_url: str) -> list[dict[str, Any]]:
 _NON_CHAT_MODELS = ("embedding", "whisper", "tts", "dall-e", "gpt-image", "transcribe", "sora")
 _AZURE_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
 _AZURE_CACHE_SECONDS = 600
+
+
+# Served models that cannot hold a tool-calling conversation.
+_NON_CHAT_SERVED = ("ocr", "embed", "rerank", "whisper", "tts", "bge-", "nomic-")
+_THINK_BLOCK = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
+
+
+def vllm_api_url(base_url: str) -> str:
+    """The server's OpenAI API root, whether or not the config ends in /v1."""
+    url = base_url.rstrip("/")
+    return url if url.endswith("/v1") else f"{url}/v1"
+
+
+def list_vllm_models(config: dict[str, Any]) -> list[str]:
+    """Chat models served by an OpenAI-compatible server (vLLM, llama-swap...).
+
+    ``config["models"]`` (comma-separated, env VLLM_MODELS) is an allow-list;
+    without it ``/v1/models`` is asked. Falls back to the configured model.
+    """
+    default = config.get("model") or ""
+    allowed = [m.strip() for m in str(config.get("models") or "").split(",") if m.strip()]
+    if allowed:
+        return allowed
+    try:
+        headers = {"Authorization": f"Bearer {config['api_key']}"} if config.get("api_key") else {}
+        resp = requests.get(f"{vllm_api_url(config['base_url'])}/models", headers=headers, timeout=10)
+        resp.raise_for_status()
+        found = [
+            m["id"]
+            for m in resp.json().get("data", [])
+            if not any(k in m["id"].lower() for k in _NON_CHAT_SERVED)
+        ]
+    except Exception as ex:  # noqa: BLE001
+        logger.warning("Could not list models from %s: %s", config.get("base_url"), ex)
+        found = []
+    if default and default not in found:
+        found.insert(0, default)
+    return found
 
 
 def list_azure_deployments(config: dict[str, Any]) -> list[dict[str, str]]:
@@ -174,6 +214,8 @@ def create_chat_completion(
         return _azure_openai_completion(provider_config, messages, tools)
     elif provider == "openai":
         return _openai_completion(provider_config, messages, tools)
+    elif provider == "vllm":
+        return _vllm_completion(provider_config, messages, tools)
     elif provider == "ollama":
         return _ollama_completion(provider_config, messages, tools)
     else:
@@ -316,6 +358,62 @@ def _openai_completion(
             for tc in choice.message.tool_calls
         ]
 
+    return result
+
+
+def _vllm_completion(
+    config: dict[str, Any],
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """An OpenAI-compatible server such as vLLM, SGLang or llama-swap.
+
+    The server needs tool calling switched on (vLLM: ``--enable-auto-tool-choice``
+    with a ``--tool-call-parser`` for the model). Reasoning models may put their
+    thinking into the content as ``<think>...</think>``; it is removed so it
+    neither reaches the user nor confuses the planner's JSON parsing.
+    """
+    from openai import OpenAI
+
+    client = OpenAI(
+        # The SDK insists on a key; servers without auth ignore it.
+        api_key=config.get("api_key") or "EMPTY",
+        base_url=vllm_api_url(config["base_url"]),
+    )
+    kwargs: dict[str, Any] = {"model": config["model"], "messages": messages}
+    if tools:
+        kwargs["tools"] = tools
+        kwargs["tool_choice"] = "auto"
+    # Reasoning models (Qwen3 and others whose chat template reads
+    # enable_thinking) overthink Vambery's long system prompt: asked for a plan,
+    # a check or the final summary they reply "I'll verify first..." instead,
+    # and take ten times longer. Thinking stays off for calls without tools;
+    # for tool steps it follows VLLM_THINKING ("off" by default, "on" to allow).
+    thinking = bool(tools) and str(config.get("thinking", "off")).lower() == "on"
+    kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": thinking}}
+
+    response = client.chat.completions.create(**kwargs)
+    choice = response.choices[0]
+    content = _THINK_BLOCK.sub("", choice.message.content or "")
+
+    result: dict[str, Any] = {
+        "message": {"role": choice.message.role, "content": content},
+        "finish_reason": choice.finish_reason,
+        "usage": {
+            "prompt_tokens": response.usage.prompt_tokens if response.usage else 0,
+            "completion_tokens": response.usage.completion_tokens if response.usage else 0,
+            "total_tokens": response.usage.total_tokens if response.usage else 0,
+        },
+    }
+    if choice.message.tool_calls:
+        result["message"]["tool_calls"] = [
+            {
+                "id": tc.id,
+                "type": "function",
+                "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+            }
+            for tc in choice.message.tool_calls
+        ]
     return result
 
 

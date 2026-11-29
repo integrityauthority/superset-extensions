@@ -1,6 +1,6 @@
 {
   "name": "@integrityauthority/vambery-ai-assistant",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "scripts": {
     "start": "webpack serve --mode development",
     "build": "webpack --stats-error-details --mode production"

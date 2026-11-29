@@ -321,6 +321,19 @@ def list_models() -> tuple[Response, int] | Response:
                 "label": model,
             })
 
+        # --- vLLM / any OpenAI-compatible server (auto-discover) ---
+        vllm_cfg = config.get("vllm", {})
+        if vllm_cfg.get("base_url"):
+            from ai_assistant.llm import list_vllm_models
+
+            for name in list_vllm_models(vllm_cfg):
+                all_models.append({
+                    "id": f"vllm/{name}",
+                    "provider": "vllm",
+                    "model": name,
+                    "label": name,
+                })
+
         # --- Ollama (auto-discover) ---
         ollama_cfg = config.get("ollama", {})
         ollama_base = ollama_cfg.get("base_url")
@@ -352,6 +365,11 @@ def list_models() -> tuple[Response, int] | Response:
             default_id = f"azure_openai/{azure_cfg.get('deployment_name', 'gpt-4o')}"
         elif active_provider == "openai":
             default_id = f"openai/{openai_cfg.get('model', 'gpt-4o')}"
+        elif active_provider == "vllm":
+            vllm_default = vllm_cfg.get("model") or next(
+                (m["model"] for m in all_models if m["provider"] == "vllm"), ""
+            )
+            default_id = f"vllm/{vllm_default}"
         else:
             default_id = all_models[0]["id"] if all_models else ""
 
@@ -408,6 +426,10 @@ def health() -> tuple[Response, int] | Response:
             checks["config_ok"] = bool(provider_config.get("api_key"))
             if not checks["config_ok"]:
                 errors.append("OpenAI API key is not configured")
+        elif provider == "vllm":
+            checks["config_ok"] = bool(provider_config.get("base_url"))
+            if not checks["config_ok"]:
+                errors.append("vLLM base_url is not configured (VLLM_BASE_URL)")
         else:
             checks["config_ok"] = False
             errors.append(f"Unknown provider: {provider}")
@@ -443,6 +465,18 @@ def health() -> tuple[Response, int] | Response:
                     checks["connectivity"] = True
             elif provider == "openai":
                 checks["connectivity"] = True  # no simple ping for OpenAI
+            elif provider == "vllm":
+                from ai_assistant.llm import list_vllm_models
+
+                # No allow-list and no default model: only what the server answers
+                served = list_vllm_models({**provider_config, "models": "", "model": ""})
+                checks["connectivity"] = bool(served)
+                checks["models"] = served
+                wanted = provider_config.get("model")
+                if not served:
+                    errors.append("vLLM server returned no models")
+                elif wanted and wanted not in served:
+                    errors.append(f"Configured model {wanted!r} is not served")
         except Exception as ex:
             checks["connectivity"] = False
             errors.append(f"Cannot reach {provider}: {ex}")
